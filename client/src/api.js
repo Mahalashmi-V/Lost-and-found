@@ -1,0 +1,43 @@
+import axios from "axios";
+
+export const API = import.meta.env.VITE_API_URL || "http://localhost:5000";
+
+// The login lives in an httpOnly cookie set by the server: page scripts can't read it,
+// so a malicious script can't steal it. withCredentials sends the cookie with each request.
+const api = axios.create({ baseURL: `${API}/api`, withCredentials: true });
+
+let hadSession = false;
+export const setHadSession = (v) => { hadSession = v; };
+
+// Dangerous admin actions answer 403 REAUTH_REQUIRED. The app registers a handler that
+// asks the admin to confirm (password / code / passkey); the request is then retried once.
+let reauthHandler = null;
+export const setReauthHandler = (fn) => { reauthHandler = fn; };
+
+api.interceptors.response.use(
+  (res) => res,
+  async (err) => {
+    const cfg = err.config || {};
+    const isAuthCall = cfg.url?.startsWith("/auth/");
+
+    if (err.response?.status === 403 && err.response.data?.code === "REAUTH_REQUIRED" && reauthHandler && !cfg._retried) {
+      const ok = await reauthHandler();
+      if (ok) return api({ ...cfg, _retried: true });
+      err.response.data.message = "Cancelled";
+      err.cancelledByUser = true;
+    }
+
+    // Session ended (timed out / signed out elsewhere / account deactivated)
+    if (err.response?.status === 401 && !isAuthCall && hadSession) {
+      hadSession = false;
+      window.dispatchEvent(new Event("auth-expired"));
+    }
+    return Promise.reject(err);
+  }
+);
+
+// Server error message, or a fallback (silent when the user cancelled a re-confirmation)
+export const errMsg = (err, fallback = "Something went wrong") =>
+  err.cancelledByUser ? "Cancelled — nothing was changed" : err.response?.data?.message || fallback;
+
+export default api;

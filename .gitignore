@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Uploaded images (runtime data)
+server/uploads/
+
+# Build output
+client/dist/
+
+# Logs / OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Local test logins
+TEST-LOGINS.md
+
+# Database backups (contain personal data)
+server/backups/
