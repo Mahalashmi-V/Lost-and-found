@@ -1,0 +1,55 @@
+# Netlify hosts the website; the Render service runs the API.
+# Netlify forwards /api and /uploads to Render, so the browser only ever talks to the
+# Netlify address. That keeps the login cookie first-party (it would be blocked otherwise).
+#
+# Render must then have APP_URL = your Netlify address (see DEPLOY.md).
+
+[build]
+  base = "client"
+  command = "npm run build"   # also copies the face sign-in models into dist/face-models
+  publish = "dist"            # = client/dist
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# ---------- Forward API + photos to the Render server ----------
+[[redirects]]
+  from = "/api/*"
+  to = "https://lost-and-found-3h94.onrender.com/api/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/uploads/*"
+  to = "https://lost-and-found-3h94.onrender.com/uploads/:splat"
+  status = 200
+  force = true
+
+# ---------- Every other page is handled by the React router ----------
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+# ---------- Security headers (same as the Node server sends) ----------
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "no-referrer"
+    Cross-Origin-Opener-Policy = "same-origin"
+    Permissions-Policy = "camera=(self), microphone=(), geolocation=()"
+
+# Hashed build files never change: cache for a year
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
