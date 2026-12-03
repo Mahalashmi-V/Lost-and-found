@@ -13,7 +13,7 @@ let hadSession = false;
 export const setHadSession = (v) => { hadSession = v; };
 
 // Dangerous admin actions answer 403 REAUTH_REQUIRED. The app registers a handler that
-// asks the admin to confirm (password / code / passkey); the request is then retried once.
+// asks the admin to confirm (password + authenticator code); the request is then retried once.
 let reauthHandler = null;
 export const setReauthHandler = (fn) => { reauthHandler = fn; };
 

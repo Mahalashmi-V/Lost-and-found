@@ -16,7 +16,7 @@ const sessionSchema = new mongoose.Schema({
   expiresAt: { type: Date, required: true }, // absolute limit
   idleMinutes: { type: Number, required: true },
   sudoUntil: Date,         // admin re-confirmed recently (dangerous actions allowed until then)
-  method: String,          // password / password+totp / recovery-code / passkey
+  method: String,          // password / password+totp / recovery-code
   revokedAt: Date,
 });
 

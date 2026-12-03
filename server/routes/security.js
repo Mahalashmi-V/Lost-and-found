@@ -8,10 +8,10 @@ import { wrap, str, escapeRegex } from "../utils.js";
 import {
   encrypt, decrypt, newTotpSecret, verifyTotp, otpauthUri, newRecoveryCodes, hashRecoveryCode, passwordProblem,
 } from "../security.js";
-import { registrationOptions, verifyRegistration, openChallenge } from "../passkeys.js";
 import { audit, verifyChain } from "../audit.js";
+import { enrolProblem, sealSamples } from "../face.js";
 
-// Admin → Security: two-step verification, passkeys, password, sessions, audit log.
+// Admin → Security: face recognition, authenticator app, password, sessions, audit log.
 // Changing any security setting needs a recent re-confirmation (requireRecentAuth).
 const router = express.Router();
 router.use(auth);
@@ -29,8 +29,10 @@ router.get("/status", wrap(async (req, res) => {
   res.json({
     username: a.username,
     totpEnabled: a.totpEnabled,
+    faceEnabled: a.faceEnabled,
+    faceEnrolledAt: a.faceEnrolledAt,
+    faceLastUsedAt: a.faceLastUsedAt,
     recoveryCodesLeft: a.recoveryCodes.filter((r) => !r.usedAt).length,
-    passkeys: a.passkeys.map((p) => ({ id: p._id, name: p.name, createdAt: p.createdAt, lastUsedAt: p.lastUsedAt })),
     passwordChangedAt: a.passwordChangedAt,
     activeSessions: sessions,
     sudoUntil: req.authSession.sudoUntil && req.authSession.sudoUntil > Date.now() ? req.authSession.sudoUntil : null,
@@ -44,7 +46,7 @@ router.post("/totp/begin", requireRecentAuth, wrap(async (req, res) => {
   const secret = newTotpSecret();
   a.totpPending = encrypt(secret);
   await a.save();
-  const uri = otpauthUri(secret, a.username, process.env.RP_NAME || "Campus Lost & Found");
+  const uri = otpauthUri(secret, a.username, process.env.APP_NAME || "Campus Lost & Found");
   res.json({ secret, uri, qr: await QRCode.toDataURL(uri, { margin: 1, width: 220 }) });
 }));
 
@@ -64,7 +66,8 @@ router.post("/totp/confirm", requireRecentAuth, wrap(async (req, res) => {
 
 router.post("/totp/disable", requireRecentAuth, wrap(async (req, res) => {
   const a = await me(req);
-  Object.assign(a, { totpEnabled: false, totpSecretEnc: undefined, totpPending: undefined, recoveryCodes: [] });
+  // Recovery codes stay while face sign-in still needs a backup
+  Object.assign(a, { totpEnabled: false, totpSecretEnc: undefined, totpPending: undefined, ...(a.faceEnabled ? {} : { recoveryCodes: [] }) });
   await a.save();
   audit(req, "security.totp_disabled", { targetType: "admin", targetId: a._id, summary: "Turned off two-step verification" });
   res.json({ message: "Two-step verification turned off" });
@@ -72,7 +75,7 @@ router.post("/totp/disable", requireRecentAuth, wrap(async (req, res) => {
 
 router.post("/recovery-codes", requireRecentAuth, wrap(async (req, res) => {
   const a = await me(req);
-  if (!a.totpEnabled) return res.status(400).json({ message: "Turn on two-step verification first" });
+  if (!a.totpEnabled && !a.faceEnabled) return res.status(400).json({ message: "Turn on two-step verification first" });
   const { codes, stored } = freshCodes();
   a.recoveryCodes = stored;
   await a.save();
@@ -80,35 +83,32 @@ router.post("/recovery-codes", requireRecentAuth, wrap(async (req, res) => {
   res.json({ recoveryCodes: codes });
 }));
 
-// ---------- Passkeys ----------
-router.post("/passkeys/options", requireRecentAuth, wrap(async (req, res) => {
+// ---------- Face recognition ----------
+// Body: { samples: [[128 numbers], ...] } — several scans taken during set-up.
+// Returns recovery codes ONCE if the account didn't have any yet (backup if the camera fails).
+router.post("/face/enroll", requireRecentAuth, wrap(async (req, res) => {
+  const problem = enrolProblem(req.body?.samples);
+  if (problem) return res.status(400).json({ message: problem });
   const a = await me(req);
-  if (a.passkeys.length >= 10) return res.status(400).json({ message: "At most 10 passkeys" });
-  res.json(await registrationOptions(a));
+  const again = a.faceEnabled;
+  Object.assign(a, { faceEnabled: true, faceSamplesEnc: sealSamples(req.body.samples), faceEnrolledAt: new Date(), faceLastUsedAt: undefined });
+  let recoveryCodes;
+  if (!a.recoveryCodes.some((r) => !r.usedAt)) {
+    const fresh = freshCodes();
+    a.recoveryCodes = fresh.stored;
+    recoveryCodes = fresh.codes;
+  }
+  await a.save();
+  audit(req, "security.face_enabled", { targetType: "admin", targetId: a._id, summary: again ? "Re-scanned face for face sign-in" : "Turned on face sign-in" });
+  res.json({ message: "Face sign-in is on", ...(recoveryCodes ? { recoveryCodes } : {}) });
 }));
 
-// Body: { challengeToken, response, name }
-router.post("/passkeys/verify", requireRecentAuth, wrap(async (req, res) => {
-  const ch = openChallenge(req.body?.challengeToken, "pk-register");
-  if (!ch || ch.sub !== req.user.sub) return res.status(400).json({ message: "That request expired. Try again." });
-  const cred = await verifyRegistration(req.body?.response, ch.challenge);
-  if (!cred) return res.status(400).json({ message: "The passkey couldn't be verified" });
+router.post("/face/disable", requireRecentAuth, wrap(async (req, res) => {
   const a = await me(req);
-  if (a.passkeys.some((p) => p.credentialId === cred.credentialId)) return res.status(409).json({ message: "That passkey is already added" });
-  a.passkeys.push({ ...cred, name: str(req.body?.name, 60) || "Passkey" });
+  Object.assign(a, { faceEnabled: false, faceSamplesEnc: undefined, faceEnrolledAt: undefined, faceLastUsedAt: undefined, ...(a.totpEnabled ? {} : { recoveryCodes: [] }) });
   await a.save();
-  audit(req, "security.passkey_added", { targetType: "admin", targetId: a._id, summary: `Added passkey "${str(req.body?.name, 60) || "Passkey"}"` });
-  res.status(201).json({ message: "Passkey added" });
-}));
-
-router.delete("/passkeys/:pid", requireRecentAuth, wrap(async (req, res) => {
-  const a = await me(req);
-  const p = a.passkeys.id(req.params.pid);
-  if (!p) return res.status(404).json({ message: "Passkey not found" });
-  p.deleteOne();
-  await a.save();
-  audit(req, "security.passkey_removed", { targetType: "admin", targetId: a._id, summary: `Removed passkey "${p.name}"` });
-  res.json({ message: "Passkey removed" });
+  audit(req, "security.face_disabled", { targetType: "admin", targetId: a._id, summary: "Turned off face sign-in (face data deleted)" });
+  res.json({ message: "Face sign-in turned off and face data deleted" });
 }));
 
 // ---------- Password ----------

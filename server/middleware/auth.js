@@ -102,7 +102,7 @@ export default async function auth(req, res, next) {
   }
 }
 
-// Dangerous admin actions need a recent re-confirmation (password / code / passkey).
+// Dangerous admin actions need a recent re-confirmation (password + authenticator code).
 // The client catches REAUTH_REQUIRED, asks the admin to confirm, and retries.
 export function requireRecentAuth(req, res, next) {
   if (req.authSession?.sudoUntil && req.authSession.sudoUntil > Date.now()) return next();

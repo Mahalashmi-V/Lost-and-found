@@ -111,7 +111,7 @@ export default function Admin() {
           <ShieldAlert size={24} />
           <div>
             <b>Protect the admin account</b>
-            <p>Right now a password is all it takes to sign in. Add a passkey or an authenticator app — it takes a minute.</p>
+            <p>Right now a password is all it takes to sign in. Turn on face sign-in or the authenticator app in the Security tab — it takes a minute.</p>
           </div>
           <button>Set up now</button>
         </div>

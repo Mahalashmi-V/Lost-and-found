@@ -1,14 +1,15 @@
-import { useEffect, useState } from "react";
-import { startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
-  ShieldCheck, ShieldAlert, Fingerprint, Smartphone, KeyRound, Lock, MonitorSmartphone, Trash2, Plus, Download, Copy, Printer, LogOut,
+  ShieldCheck, ShieldAlert, Smartphone, KeyRound, Lock, MonitorSmartphone, Plus, Download, Copy, Printer, LogOut, ScanFace, RotateCcw,
 } from "lucide-react";
 import api, { errMsg } from "../api";
 import { useUI } from "../ui";
 import { useSession } from "../session";
 import { fmtDate, fmtDateTime, useEscape } from "../format";
 
-// Admin → Security: passkeys, authenticator app, recovery codes, password, sessions.
+const FaceScanner = lazy(() => import("./FaceScanner"));
+
+// Admin → Security: face sign-in, authenticator app, recovery codes, password, sessions.
 export default function SecurityPanel() {
   const { toast, confirm } = useUI();
   const { refresh } = useSession();
@@ -17,9 +18,9 @@ export default function SecurityPanel() {
   const [setup, setSetup] = useState(null);      // { qr, secret } while setting up the authenticator
   const [setupCode, setSetupCode] = useState("");
   const [codes, setCodes] = useState(null);      // recovery codes to show once
-  const [pkName, setPkName] = useState("");
   const [pw, setPw] = useState({ current: "", next: "", again: "" });
   const [busy, setBusy] = useState("");
+  const [faceSetup, setFaceSetup] = useState(false); // camera dialog open
 
   const load = () => {
     api.get("/security/status").then((r) => setSt(r.data)).catch(() => {});
@@ -32,21 +33,6 @@ export default function SecurityPanel() {
     try { const r = await fn(); if (done) toast(done); return r; }
     catch (err) { if (err.response?.status !== 401) toast(errMsg(err, "Something went wrong"), "error"); }
     finally { setBusy(""); load(); refresh(); }
-  };
-
-  // ---------- Passkeys ----------
-  const addPasskey = () => run("pk", async () => {
-    const { data: opt } = await api.post("/security/passkeys/options", {});
-    let response;
-    try { response = await startRegistration({ optionsJSON: opt.options }); }
-    catch (e) { throw Object.assign(new Error(), { response: { data: { message: e.name === "NotAllowedError" ? "Passkey setup was cancelled" : "This device couldn't create a passkey" } } }); }
-    await api.post("/security/passkeys/verify", { challengeToken: opt.challengeToken, response, name: pkName || guessDeviceName() });
-    setPkName("");
-  }, "Passkey added — you can now sign in with it");
-
-  const removePasskey = async (p) => {
-    if (!(await confirm({ title: `Remove passkey "${p.name}"?`, message: "You won't be able to sign in with it any more.", confirmText: "Remove", danger: true }))) return;
-    run("pk-" + p.id, () => api.delete(`/security/passkeys/${p.id}`), "Passkey removed");
   };
 
   // ---------- Authenticator app ----------
@@ -64,12 +50,23 @@ export default function SecurityPanel() {
     }, "Two-step verification is on");
   };
   const disableTotp = async () => {
-    if (!(await confirm({ title: "Turn off two-step verification?", message: "Your account will be protected by the password only" + (st.passkeys.length ? " (and your passkeys)." : ". This is much less safe."), confirmText: "Turn off", danger: true }))) return;
+    if (!(await confirm({ title: "Turn off two-step verification?", message: "Your account will be protected by the password only. This is much less safe.", confirmText: "Turn off", danger: true }))) return;
     run("totp", () => api.post("/security/totp/disable", {}), "Two-step verification turned off");
   };
   const newCodes = async () => {
     if (!(await confirm({ title: "Create new recovery codes?", message: "Your old recovery codes will stop working.", confirmText: "Create new codes" }))) return;
     run("rc", async () => { const { data } = await api.post("/security/recovery-codes", {}); setCodes(data.recoveryCodes); });
+  };
+
+  // ---------- Face sign-in ----------
+  const saveFace = (samples) => run("face", async () => {
+    const { data } = await api.post("/security/face/enroll", { samples });
+    setFaceSetup(false);
+    if (data.recoveryCodes) setCodes(data.recoveryCodes);
+  }, "Face sign-in is on").finally(() => setFaceSetup(false));
+  const disableFace = async () => {
+    if (!(await confirm({ title: "Turn off face sign-in?", message: "Your saved face data will be deleted." + (st.totpEnabled ? "" : " Your account will be protected by the password only."), confirmText: "Turn off", danger: true }))) return;
+    run("face", () => api.post("/security/face/disable", {}), "Face sign-in turned off");
   };
 
   // ---------- Password ----------
@@ -92,7 +89,7 @@ export default function SecurityPanel() {
 
   if (!st) return <div className="skeleton sk-profile" aria-busy="true" />;
 
-  const level = st.passkeys.length && st.totpEnabled ? "strong" : st.passkeys.length || st.totpEnabled ? "good" : "weak";
+  const level = st.totpEnabled ? "strong" : st.faceEnabled ? "good" : "weak";
 
   return (
     <div className="security">
@@ -101,33 +98,30 @@ export default function SecurityPanel() {
         <div>
           <b>{level === "strong" ? "Your account is strongly protected" : level === "good" ? "Your account is protected" : "Your account is protected by a password only"}</b>
           <p>{level === "weak"
-            ? "Anyone who learns the password can sign in. Add a passkey or an authenticator app below."
-            : level === "good" ? "Add the other method too, so you always have a backup way in." : "Passkey + authenticator app + recovery codes."}</p>
+            ? "Anyone who learns the password can sign in. Turn on face sign-in or the authenticator app below."
+            : level === "good" ? "Password + face scan. Add the authenticator app too for the strongest protection."
+            : "Password + authenticator app" + (st.faceEnabled ? " or face scan" : "") + ", with recovery codes as a backup."}</p>
         </div>
       </div>
 
       <div className="sec-grid">
-        {/* ---------- Passkeys ---------- */}
+        {/* ---------- Face sign-in ---------- */}
         <section className="panel">
-          <h3 className="panel-title"><Fingerprint size={18} /> Passkeys <span className="badge-soft">Recommended</span></h3>
-          <p className="muted">Sign in with your fingerprint, face or Windows Hello. Nothing to type or steal, and it only works on this website.</p>
-          {st.passkeys.length > 0 && (
-            <ul className="sec-list">
-              {st.passkeys.map((p) => (
-                <li key={p.id}>
-                  <KeyRound size={18} />
-                  <div className="grow"><b>{p.name}</b><small>Added {fmtDate(p.createdAt)} · {p.lastUsedAt ? `last used ${fmtDateTime(p.lastUsedAt)}` : "not used yet"}</small></div>
-                  <button className="ghost" disabled={busy === "pk-" + p.id} onClick={() => removePasskey(p)} aria-label={`Remove ${p.name}`}><Trash2 size={16} /></button>
-                </li>
-              ))}
-            </ul>
+          <h3 className="panel-title"><ScanFace size={18} /> Face sign-in</h3>
+          <p className="muted">After your password, look at the camera and blink. Only a mathematical description of your face is saved (encrypted) — never a photo.</p>
+          {st.faceEnabled ? (
+            <>
+              <p className="sec-on"><ShieldCheck size={16} /> On · set up {fmtDate(st.faceEnrolledAt)}{st.faceLastUsedAt ? ` · last used ${fmtDateTime(st.faceLastUsedAt)}` : ""}</p>
+              {!st.totpEnabled && <p className="muted">{st.recoveryCodesLeft} recovery code{st.recoveryCodesLeft === 1 ? "" : "s"} left for when the camera isn't available.</p>}
+              <div className="btn-row">
+                <button className="secondary" disabled={busy === "face"} onClick={() => setFaceSetup(true)}><RotateCcw size={16} /> Scan again</button>
+                {!st.totpEnabled && <button className="secondary" disabled={busy === "rc"} onClick={newCodes}><KeyRound size={16} /> New recovery codes</button>}
+                <button className="ghost" disabled={busy === "face"} onClick={disableFace}>Turn off</button>
+              </div>
+            </>
+          ) : (
+            <button disabled={busy === "face"} onClick={() => setFaceSetup(true)}><Plus size={16} /> Set up face sign-in</button>
           )}
-          {browserSupportsWebAuthn() ? (
-            <div className="inline-form">
-              <input placeholder="Name, e.g. Office PC" maxLength={60} value={pkName} onChange={(e) => setPkName(e.target.value)} />
-              <button disabled={busy === "pk"} onClick={addPasskey}><Plus size={16} /> Add a passkey</button>
-            </div>
-          ) : <p className="error">This browser doesn't support passkeys.</p>}
         </section>
 
         {/* ---------- Authenticator app ---------- */}
@@ -197,13 +191,26 @@ export default function SecurityPanel() {
       </div>
 
       {codes && <RecoveryCodes codes={codes} onClose={() => setCodes(null)} />}
+      {faceSetup && <FaceSetup busy={busy === "face"} onDone={saveFace} onClose={() => setFaceSetup(false)} />}
     </div>
   );
 }
 
-function guessDeviceName() {
-  const ua = navigator.userAgent;
-  return /Windows/.test(ua) ? "Windows PC" : /Android/.test(ua) ? "Android phone" : /iPhone/.test(ua) ? "iPhone" : /Mac/.test(ua) ? "Mac" : "This device";
+// Camera dialog for setting up face sign-in: a blink, then five scans
+function FaceSetup({ busy, onDone, onClose }) {
+  useEscape(onClose);
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="face-title" onClick={(e) => e.stopPropagation()}>
+        <button className="close" onClick={onClose} aria-label="Close">×</button>
+        <h2 id="face-title" className="with-icon"><ScanFace size={22} /> Set up face sign-in</h2>
+        <p className="muted">Sit in good light, look straight at the camera, and blink when asked. Remove sunglasses or a mask.</p>
+        <Suspense fallback={<div className="face-scanner loading"><div className="face-frame" /><p className="face-status">Loading…</p></div>}>
+          <FaceScanner mode="enroll" busy={busy} onResult={onDone} />
+        </Suspense>
+      </div>
+    </div>
+  );
 }
 
 function PasswordMeter({ value }) {

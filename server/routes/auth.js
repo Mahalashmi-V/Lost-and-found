@@ -7,8 +7,8 @@ import Session from "../models/Session.js";
 import auth, { authenticate, startSession, clearSessionCookie } from "../middleware/auth.js";
 import { wrap, str, parseDob, makeLimiter } from "../utils.js";
 import { decrypt, verifyTotp, hashRecoveryCode, deviceHash, describeDevice } from "../security.js";
-import { authOptions, verifyAuth, openChallenge } from "../passkeys.js";
 import { audit } from "../audit.js";
+import { isDescriptor, matchFace, openSamples } from "../face.js";
 import { notifyAdmins } from "../notify.js";
 
 const router = express.Router();
@@ -97,14 +97,15 @@ async function adminLogin(req, res) {
       });
     audit({ ip: req.ip }, "auth.password_ok", { targetType: "admin", targetId: admin._id, summary: `Correct admin password, waiting for second step (${describeDevice(req.headers["user-agent"])})` });
     const mfaToken = jwt.sign({ purpose: "mfa", sub: String(admin._id) }, process.env.JWT_SECRET, { expiresIn: "5m" });
-    return res.json({ mfaRequired: true, mfaToken, methods: { totp: admin.totpEnabled, passkey: admin.passkeys.length > 0, recovery: admin.totpEnabled } });
+    return res.json({ mfaRequired: true, mfaToken, methods: { totp: admin.totpEnabled, face: admin.faceEnabled, recovery: true } });
   }
   return finishAdminLogin(req, res, admin, "password");
 }
 router.post("/admin/login", wrap(adminLogin));
 router.post("/login", wrap(adminLogin)); // old path, kept for compatibility
 
-// Step 2: authenticator code or a recovery code. Body: { mfaToken, code } or { mfaToken, recoveryCode }
+// Step 2: face scan, authenticator code or a recovery code.
+// Body: { mfaToken, face } (128-number face descriptor) or { mfaToken, code } or { mfaToken, recoveryCode }
 router.post("/admin/mfa", wrap(async (req, res) => {
   let p;
   try { p = jwt.verify(String(req.body?.mfaToken || ""), process.env.JWT_SECRET); } catch { p = null; }
@@ -131,7 +132,22 @@ router.post("/admin/mfa", wrap(async (req, res) => {
     return finishAdminLogin(req, res, admin, "recovery-code");
   }
 
-  if (!admin.totpEnabled) return res.status(400).json({ message: "Use your passkey to sign in" });
+  if (req.body?.face !== undefined) {
+    if (!admin.faceEnabled || !admin.faceSamplesEnc) return res.status(400).json({ message: "Face sign-in is not set up for this account" });
+    if (!isDescriptor(req.body.face)) return res.status(400).json({ message: "That face scan isn't valid. Try again." });
+    const m = matchFace(openSamples(admin.faceSamplesEnc), req.body.face);
+    if (!m.ok) {
+      mfaLimiter.fail(key);
+      audit({ ip: req.ip }, "auth.mfa_failed", { targetType: "admin", targetId: admin._id,
+        summary: m.replay ? "Face scan rejected: copied scan data (possible attack)" : `Face not recognised (distance ${m.best.toFixed(2)})` });
+      return res.status(401).json({ message: "Face not recognised. Face the camera in good light and try again, or use another way to sign in." });
+    }
+    admin.faceLastUsedAt = new Date();
+    mfaLimiter.clear(key);
+    return finishAdminLogin(req, res, admin, "password+face");
+  }
+
+  if (!admin.totpEnabled) return res.status(400).json({ message: "The authenticator app is not turned on for this account" });
   const step = verifyTotp(decrypt(admin.totpSecretEnc), req.body?.code, admin.totpLastStep);
   if (step === null) {
     mfaLimiter.fail(key);
@@ -143,29 +159,6 @@ router.post("/admin/mfa", wrap(async (req, res) => {
   return finishAdminLogin(req, res, admin, "password+totp");
 }));
 
-// Passkey sign-in (no password needed). Step 1: get a challenge for the browser.
-router.post("/admin/passkey/options", wrap(async (req, res) => {
-  const admins = await Admin.find({ "passkeys.0": { $exists: true } });
-  const all = admins.flatMap((a) => a.passkeys);
-  if (!all.length) return res.status(404).json({ message: "No passkey has been set up yet. Sign in with your password." });
-  res.json(await authOptions(all, "pk-login"));
-}));
-
-// Step 2: verify what the browser's authenticator signed. Body: { challengeToken, response }
-router.post("/admin/passkey/verify", wrap(async (req, res) => {
-  if (perIp.blocked(req.ip)) return tooMany(res, "pk");
-  const ch = openChallenge(req.body?.challengeToken, "pk-login");
-  if (!ch) return res.status(401).json({ message: "That passkey request expired. Try again." });
-  const admin = await Admin.findOne({ "passkeys.credentialId": req.body?.response?.id });
-  const ok = admin && (await verifyAuth(admin.passkeys, req.body.response, ch.challenge));
-  if (!ok) {
-    perIp.fail(req.ip);
-    audit({ ip: req.ip }, "auth.login_failed", { targetType: "admin", summary: "Passkey sign-in failed" });
-    return res.status(401).json({ message: "That passkey wasn't accepted" });
-  }
-  admin.markModified("passkeys");
-  return finishAdminLogin(req, res, admin, "passkey");
-}));
 
 // Re-confirm before dangerous actions ("sudo mode", 10 minutes).
 // Body: { password, code? } — the code is needed when the authenticator app is on.
@@ -190,24 +183,6 @@ router.post("/admin/reauth", auth, wrap(async (req, res) => {
   res.json({ sudoUntil: until });
 }));
 
-// Re-confirm with a passkey instead
-router.post("/admin/reauth/passkey/options", auth, wrap(async (req, res) => {
-  const admin = await Admin.findById(req.user.sub);
-  if (!admin?.passkeys.length) return res.status(404).json({ message: "No passkey set up" });
-  res.json(await authOptions(admin.passkeys, "pk-reauth", { sub: String(admin._id) }));
-}));
-router.post("/admin/reauth/passkey/verify", auth, wrap(async (req, res) => {
-  const ch = openChallenge(req.body?.challengeToken, "pk-reauth");
-  if (!ch || ch.sub !== req.user.sub) return res.status(401).json({ message: "That request expired. Try again." });
-  const admin = await Admin.findById(req.user.sub);
-  if (!(await verifyAuth(admin.passkeys, req.body?.response, ch.challenge)))
-    return res.status(401).json({ message: "That passkey wasn't accepted" });
-  admin.markModified("passkeys");
-  await admin.save();
-  const until = new Date(Date.now() + 10 * 60000);
-  await Session.updateOne({ _id: req.authSession._id }, { sudoUntil: until });
-  res.json({ sudoUntil: until });
-}));
 
 // ===================================================================
 // Students

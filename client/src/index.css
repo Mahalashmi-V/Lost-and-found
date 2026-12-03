@@ -866,11 +866,8 @@ button.ghost:hover { background: var(--danger-bg); color: var(--danger); }
 .with-icon svg { color: var(--primary); }
 .code-input { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 20px !important; letter-spacing: .25em; text-align: center; }
 
-.passkey-login { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-top: 14px; }
 .or { display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .08em; margin: 4px 0; }
 .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
-.passkey-btn { gap: 8px; min-height: 44px; }
-.passkey-login small { display: inline-flex; align-items: center; justify-content: center; gap: 4px; text-align: center; }
 .full-width { width: 100%; margin: 0; }
 
 .sec-banner {
@@ -1228,3 +1225,33 @@ button.stat:hover { background: var(--glass); box-shadow: var(--shadow-lg); tran
 }
 @media (prefers-reduced-motion: reduce) { .card:hover, button.stat:hover { transform: none; } }
 @media (max-width: 760px) { .brand-text { font-size: 18px; } }
+
+/* =========================================================
+   Face scanner (admin face sign-in)
+   ========================================================= */
+.face-scanner { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 6px 0 4px; }
+.face-frame {
+  --p: 0; --ring: var(--lavender);
+  position: relative; width: 240px; height: 240px; border-radius: 50%; overflow: hidden; flex-shrink: 0;
+  background: linear-gradient(135deg, var(--lavender), var(--sky));
+  box-shadow: 0 0 0 4px #fff, 0 0 0 8px var(--ring), var(--shadow-lg);
+  transition: box-shadow .3s;
+}
+/* Progress ring while scans are collected */
+.face-frame::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  background: conic-gradient(var(--success) calc(var(--p) * 360deg), transparent 0);
+  -webkit-mask: radial-gradient(circle, transparent 112px, #000 113px); mask: radial-gradient(circle, transparent 112px, #000 113px);
+}
+.face-frame video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: block; }
+.face-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--primary); background: rgba(255, 255, 255, .55); }
+.face-scanner.blink .face-frame { --ring: var(--cream); }
+.face-scanner.hold .face-frame, .face-scanner.done .face-frame { --ring: var(--mint); }
+.face-scanner.error .face-frame { --ring: var(--blush); }
+.face-status { margin: 0; min-height: 1.5em; text-align: center; font-family: var(--font-sub); font-weight: 600; font-size: var(--fs-sm); color: var(--text); }
+.face-scanner.error .face-status { color: var(--danger-text); font-weight: 500; }
+.face-scanner .pulse { animation: pulse 1.2s ease-in-out infinite; }
+.mfa-switch { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; }
+.mfa-switch .link { margin: 0; font-size: var(--fs-sm); }
+@media (max-width: 400px) { .face-frame { width: 200px; height: 200px; } .face-frame::after { -webkit-mask: radial-gradient(circle, transparent 92px, #000 93px); mask: radial-gradient(circle, transparent 92px, #000 93px); } }
+@media (prefers-reduced-motion: reduce) { .face-scanner .pulse { animation: none; } }

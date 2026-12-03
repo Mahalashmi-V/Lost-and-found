@@ -86,7 +86,7 @@ On your own VPS behind Nginx/Caddy, proxy everything to `localhost:PORT` and kee
 | Variable | Required | Meaning |
 |---|---|---|
 | `NODE_ENV` | yes | `production` turns on secure cookies, https redirect, strict admin password, GridFS photos |
-| `APP_URL` | yes | Public https address. The only origin allowed to call the API, and the passkey domain |
+| `APP_URL` | yes | Public https address. The only origin allowed to call the API |
 | `MONGO_URI` | yes | MongoDB connection string |
 | `JWT_SECRET` | yes | 32+ random characters, signs sessions |
 | `ENCRYPTION_KEY` | yes | 64 hex characters, never change it |
@@ -94,18 +94,18 @@ On your own VPS behind Nginx/Caddy, proxy everything to `localhost:PORT` and kee
 | `PORT` | no | Set by the host automatically (default 5000) |
 | `STORAGE` | no | `gridfs` (production default) or `local` |
 | `CLIENT_ORIGIN` | no | Extra allowed origins (comma-separated); defaults to `APP_URL` |
-| `RP_ID` | no | Passkey domain; defaults to the host name of `APP_URL` |
-| `RP_NAME` | no | Name shown in passkey prompts |
+| `APP_NAME` | no | Name shown in the admin's authenticator app |
+| `FACE_MATCH_THRESHOLD` | no | How close a face scan must be to the saved one (default `0.45`; lower = stricter) |
 | `COOKIE_SECURE`, `TRUST_PROXY` | no | Overrides; production defaults are right for normal hosts |
 | `BACKUP_DIR` | no | Folder for automatic daily backups (needs a persistent disk) |
 
 ## 5. After the first deploy
 
 1. Open the site and sign in as admin with `ADMIN_USER` / `ADMIN_PASS`.
-2. Admin → *Security*: turn on the authenticator app, save the recovery codes, and add a passkey.
+2. Admin → *Security*: turn on **face sign-in** and/or the authenticator app, and save the recovery codes.
+   Face sign-in needs a webcam and an https address (browsers only allow the camera on https or localhost).
 3. Then remove `ADMIN_PASS` from the host's variables (it is only read when no admin exists).
-4. Passkeys are tied to the domain. If you later move to a custom domain, update `APP_URL`
-   and add the passkey again.
+4. If you later move to a custom domain, update `APP_URL` and redeploy.
 
 ## 6. Backups
 
@@ -145,7 +145,8 @@ is used on plain http.
 |---|---|
 | `Could not connect to MongoDB` / server selection timeout | The host's IP isn't in Atlas *Network Access* |
 | `bad auth : authentication failed` | Wrong DB user/password in `MONGO_URI` (URL-encode special characters) |
+| Face scan says camera blocked | Allow the camera for the site in the browser's address bar; the site must be on https |
+| Face not recognised | Good, even light on the face; remove glasses/mask; re-scan in Admin → Security, or sign in with a recovery code |
 | `Refusing to start` | `JWT_SECRET` or `ENCRYPTION_KEY` missing or too short |
 | Admin not created | `ADMIN_PASS` too weak for production (12+ characters, not containing the username) |
 | "Requests from other websites are not allowed" | `APP_URL` doesn't exactly match the address in the browser |
-| Passkey sign-in fails | `APP_URL`/`RP_ID` don't match the domain being used |

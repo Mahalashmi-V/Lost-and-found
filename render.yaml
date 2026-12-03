@@ -29,5 +29,5 @@ services:
         sync: false
       - key: ADMIN_PASS # 12+ characters; only used to create the first admin
         sync: false
-      - key: RP_NAME
+      - key: APP_NAME # shown in the admin's authenticator app
         value: Campus Lost & Found

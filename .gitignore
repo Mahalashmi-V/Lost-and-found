@@ -11,6 +11,8 @@ server/uploads/
 
 # Build output
 client/dist/
+# Face models are copied from node_modules at build time
+client/public/face-models/
 
 # Logs / OS
 *.log

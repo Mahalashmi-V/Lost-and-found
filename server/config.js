@@ -14,11 +14,6 @@ export const origins = () => {
   return ["http://localhost:5173"];
 };
 
-// Passkeys are tied to this domain (no protocol, no port)
-export const rpID = () => {
-  if (process.env.RP_ID) return process.env.RP_ID;
-  try { return new URL(appUrl() || origins()[0]).hostname; } catch { return "localhost"; }
-};
 
 // Where photos are kept: "gridfs" (inside MongoDB — survives redeploys) or "local" (server/uploads)
 export const storageMode = () => process.env.STORAGE || (isProd() ? "gridfs" : "local");

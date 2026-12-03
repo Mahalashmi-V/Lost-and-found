@@ -1,9 +1,11 @@
-import { useState } from "react";
-import { startAuthentication, browserSupportsWebAuthn } from "@simplewebauthn/browser";
-import { Fingerprint, ShieldCheck, KeyRound } from "lucide-react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { ShieldCheck, ScanFace } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import api, { errMsg } from "../api";
 import { useSession } from "../session";
+
+// The face scanner (and its recognition library) only loads when it's needed
+const FaceScanner = lazy(() => import("../components/FaceScanner"));
 
 // Only allow redirects inside this app ("/path", not "//other-site")
 const safeNext = (p) => (p && p.startsWith("/") && !p.startsWith("//") ? p : null);
@@ -23,8 +25,8 @@ export default function Login() {
   const [admin, setAdmin] = useState({ username: "", password: "" });
   const [mfa, setMfa] = useState(null);          // { mfaToken, methods } after a correct admin password
   const [code, setCode] = useState("");
-  const [useRecovery, setUseRecovery] = useState(false);
-  const passkeysSupported = browserSupportsWebAuthn();
+  const [mfaMode, setMfaMode] = useState("code");   // face | code | recovery
+  const [faceTry, setFaceTry] = useState(0);         // remounts the scanner for another attempt
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const { login } = useSession();
@@ -39,12 +41,12 @@ export default function Login() {
       const { data } =
         role === "student" ? await api.post("/auth/student/login", student)
         : role === "faculty" ? await api.post("/auth/faculty/login", faculty)
-        : mfa ? await api.post("/auth/admin/mfa", useRecovery ? { mfaToken: mfa.mfaToken, recoveryCode: code } : { mfaToken: mfa.mfaToken, code })
+        : mfa ? await api.post("/auth/admin/mfa", mfaMode === "recovery" ? { mfaToken: mfa.mfaToken, recoveryCode: code } : { mfaToken: mfa.mfaToken, code })
         : await api.post("/auth/admin/login", admin);
       if (data.mfaRequired) {             // correct password -> second step
         setMfa(data);
         setCode("");
-        setUseRecovery(!data.methods.totp && !data.methods.passkey);
+        setMfaMode(data.methods.face ? "face" : data.methods.totp ? "code" : "recovery");
         return;
       }
       await login();
@@ -57,22 +59,29 @@ export default function Login() {
     }
   };
 
-  // Passkey: fingerprint / face / Windows Hello — no password needed
-  const passkeyLogin = async () => {
+  // Face scan finished: send the face descriptor (numbers only, no photo) for checking
+  const verifyFace = async (descriptor) => {
     setError("");
     setBusy(true);
     try {
-      const { data: opt } = await api.post("/auth/admin/passkey/options", {});
-      const response = await startAuthentication({ optionsJSON: opt.options });
-      await api.post("/auth/admin/passkey/verify", { challengeToken: opt.challengeToken, response });
+      await api.post("/auth/admin/mfa", { mfaToken: mfa.mfaToken, face: descriptor });
       await login();
       navigate(next || "/admin");
     } catch (err) {
-      setError(err.name === "NotAllowedError" ? "Passkey sign-in was cancelled" : errMsg(err, "Passkey sign-in failed"));
+      setError(errMsg(err, "Face sign-in failed. Please try again."));
+      if (err.response?.status === 401 && /timed out/.test(err.response.data?.message || "")) setMfa(null);
+      else setFaceTry((n) => n + 1);
     } finally {
       setBusy(false);
     }
   };
+  const useMode = (m) => { setMfaMode(m); setCode(""); setError(""); };
+
+  // Admin tab chosen: start downloading and warming up face recognition in the
+  // background, so it is ready by the time the password has been checked
+  useEffect(() => {
+    if (role === "admin") import("../face").then((m) => m.loadFace()).catch(() => {});
+  }, [role]);
 
   const switchTo = (r) => { setRole(r); setError(""); setMfa(null); };
   const registerLink = `/register?as=${role}${next ? `&next=${encodeURIComponent(next)}` : ""}`;
@@ -159,10 +168,15 @@ export default function Login() {
 
           {role === "admin" && mfa && (
             <>
-              <h2 className="with-icon"><ShieldCheck size={22} /> Two-step verification</h2>
-              {!mfa.methods.totp ? (
-                <p className="notice">Your password is right. Now confirm with your passkey below.</p>
-              ) : !useRecovery ? (
+              <h2 className="with-icon">{mfaMode === "face" ? <ScanFace size={22} /> : <ShieldCheck size={22} />} {mfaMode === "face" ? "Face verification" : "Two-step verification"}</h2>
+              {mfaMode === "face" ? (
+                <>
+                  <p className="muted">Your password is right. Look at the camera and blink when asked.</p>
+                  <Suspense fallback={<div className="face-scanner loading"><div className="face-frame" /><p className="face-status">Loading…</p></div>}>
+                    <FaceScanner key={faceTry} mode="verify" busy={busy} onResult={verifyFace} />
+                  </Suspense>
+                </>
+              ) : mfaMode === "code" ? (
                 <label>
                   6-digit code from your authenticator app
                   <input required autoFocus inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7}
@@ -175,32 +189,22 @@ export default function Login() {
                     value={code} onChange={(e) => setCode(e.target.value)} />
                 </label>
               )}
-              {mfa.methods.totp && (
-                <button type="button" className="link" onClick={() => { setUseRecovery(!useRecovery); setCode(""); setError(""); }}>
-                  {useRecovery ? "Use the authenticator app instead" : "Lost your phone? Use a recovery code"}
-                </button>
-              )}
+              <div className="mfa-switch">
+                {mfa.methods.face && mfaMode !== "face" && <button type="button" className="link" onClick={() => useMode("face")}>Scan my face instead</button>}
+                {mfa.methods.totp && mfaMode !== "code" && <button type="button" className="link" onClick={() => useMode("code")}>Use the authenticator app</button>}
+                {mfaMode !== "recovery" && <button type="button" className="link" onClick={() => useMode("recovery")}>Use a recovery code</button>}
+              </div>
             </>
           )}
 
           {error && <p className="error">{error}</p>}
-          {!(role === "admin" && mfa && !mfa.methods.totp && !useRecovery) && (
+          {!(role === "admin" && mfa && mfaMode === "face") && (
             <button disabled={busy}>{busy ? "Checking..." : role === "admin" && mfa ? "Verify" : "Login"}</button>
           )}
           {role === "admin" && mfa && (
             <button type="button" className="secondary" onClick={() => { setMfa(null); setError(""); }}>Back</button>
           )}
         </form>
-
-        {role === "admin" && passkeysSupported && (
-          <div className="passkey-login">
-            <span className="or">or</span>
-            <button type="button" className="secondary passkey-btn" disabled={busy} onClick={passkeyLogin}>
-              <Fingerprint size={18} /> Sign in with a passkey
-            </button>
-            <small className="muted"><KeyRound size={12} /> Fingerprint, face or Windows Hello — set it up in Admin → Security</small>
-          </div>
-        )}
 
         {role !== "admin" && (
           <p className="muted">
