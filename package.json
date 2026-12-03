@@ -1,0 +1,15 @@
+{
+  "name": "campus-lost-and-found",
+  "private": true,
+  "description": "Campus Lost & Found portal: one Node server delivers the website and the API.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "npm ci --prefix server --omit=dev && npm ci --prefix client --include=dev && npm run build --prefix client",
+    "start": "npm start --prefix server",
+    "dev:server": "npm run dev --prefix server",
+    "dev:client": "npm run dev --prefix client",
+    "backup": "npm run backup --prefix server"
+  }
+}

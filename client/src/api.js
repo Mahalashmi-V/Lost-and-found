@@ -1,6 +1,9 @@
 import axios from "axios";
 
-export const API = import.meta.env.VITE_API_URL || "http://localhost:5000";
+// Same address as the website by default (production: the Node server serves both;
+// development: Vite forwards /api and /uploads). Set VITE_API_URL only if the API
+// lives on a different address.
+export const API = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 
 // The login lives in an httpOnly cookie set by the server: page scripts can't read it,
 // so a malicious script can't steal it. withCredentials sends the cookie with each request.

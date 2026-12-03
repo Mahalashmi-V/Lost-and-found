@@ -6,6 +6,8 @@ import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 import dotenv from "dotenv";
 import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import authRoutes from "./routes/auth.js";
 import itemRoutes, { purgeTrash } from "./routes/items.js";
 import claimRoutes from "./routes/claims.js";
@@ -19,43 +21,71 @@ import profileRoutes from "./routes/profile.js";
 import securityRoutes from "./routes/security.js";
 import { seedAdmin } from "./models/Admin.js";
 import { checkSecrets } from "./security.js";
-import { origins } from "./passkeys.js";
+import { origins, isProd, appUrl, storageMode, trustProxy } from "./config.js";
+import { servePhoto } from "./middleware/upload.js";
 import { backupNow } from "./backup.js";
 
-dotenv.config();
+dotenv.config({ quiet: true });
 checkSecrets(); // refuse to start with weak / missing secrets
 fs.mkdirSync("uploads", { recursive: true });
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLIENT_DIST = path.resolve(__dirname, "../client/dist");
+const servingWebsite = fs.existsSync(path.join(CLIENT_DIST, "index.html"));
+
 const app = express();
 app.disable("x-powered-by");
-// Behind a reverse proxy (Render, Nginx...) set TRUST_PROXY=1 so client IPs are correct
-if (process.env.TRUST_PROXY) app.set("trust proxy", Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY);
+// Behind a hosting proxy (Render, Railway, Nginx) client IPs and https come from headers
+if (trustProxy()) app.set("trust proxy", Number(trustProxy()) || trustProxy());
 
-// ---------- Security headers ----------
+// ---------- Production: always https ----------
+if (isProd())
+  app.use((req, res, next) =>
+    req.headers["x-forwarded-proto"] === "http" ? res.redirect(301, `https://${req.headers.host}${req.originalUrl}`) : next());
+
+// ---------- Security headers (also protect the website pages) ----------
 app.use(helmet({
-  // Photos are shown by the website on another port/domain
-  crossOriginResourcePolicy: { policy: "cross-origin" },
-  contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], imgSrc: ["'self'"], frameAncestors: ["'none'"] } },
+  crossOriginResourcePolicy: { policy: "same-site" },
+  contentSecurityPolicy: {
+    useDefaults: false,
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"], // React style={} attributes
+      imgSrc: ["'self'", "data:", "blob:"],      // QR codes, photo previews
+      fontSrc: ["'self'", "data:"],
+      connectSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"],
+      frameAncestors: ["'none'"],
+      ...(appUrl().startsWith("https://") ? { upgradeInsecureRequests: [] } : {}),
+    },
+  },
 }));
 
 // ---------- Only our own website may call the API (with cookies) ----------
 const allowed = origins();
-app.use(cors({
-  origin: (origin, cb) => cb(null, !origin || allowed.includes(origin)),
-  credentials: true,
-}));
+const selfOrigin = (req) => `${req.protocol}://${req.get("host")}`;
+const originOk = (req, origin) => !origin || allowed.includes(origin) || origin === selfOrigin(req);
+app.use((req, res, next) => cors({ origin: (o, cb) => cb(null, originOk(req, o)), credentials: true })(req, res, next));
 // Cross-site request check: a browser always sends Origin on POST/PUT/PATCH/DELETE.
 // Anything from a foreign site is refused even if a cookie would be sent.
 app.use((req, res, next) => {
   const unsafe = !["GET", "HEAD", "OPTIONS"].includes(req.method);
-  const origin = req.headers.origin;
-  if (unsafe && origin && !allowed.includes(origin))
+  if (unsafe && !originOk(req, req.headers.origin))
     return res.status(403).json({ message: "Requests from other websites are not allowed" });
   next();
 });
 
 app.use(cookieParser());
 app.use(express.json({ limit: "200kb" }));
+
+// ---------- Health check (for the hosting service) ----------
+app.get("/api/health", (req, res) => {
+  const db = mongoose.connection.readyState === 1;
+  res.status(db ? 200 : 503).json({ status: db ? "ok" : "starting", db, storage: storageMode() });
+});
 
 // ---------- Rate limits ----------
 // Generous enough for a whole campus behind one IP; stops scripted flooding.
@@ -64,8 +94,15 @@ app.use("/api/", rateLimit({ windowMs: 60_000, limit: Number(process.env.RATE_LI
 app.use("/api/auth/", rateLimit({ windowMs: 60_000, limit: Number(process.env.AUTH_RATE_LIMIT_PER_MIN) || 120, standardHeaders: "draft-7", legacyHeaders: false,
   message: { message: "Too many sign-in attempts from this network. Try again in a minute." } }));
 
-app.use("/uploads", express.static("uploads", { dotfiles: "deny", index: false }));
+// ---------- Photos: MongoDB (GridFS) first, then the local uploads folder ----------
+app.get("/uploads/:name", servePhoto);
+app.use("/uploads", express.static("uploads", {
+  dotfiles: "deny", index: false, maxAge: "365d", immutable: true,
+  setHeaders: (res) => res.set("Content-Disposition", "inline"),
+}));
+app.use("/uploads", (req, res) => res.status(404).end());
 
+// ---------- API ----------
 app.use("/api/auth", authRoutes);
 app.use("/api/items", itemRoutes);
 app.use("/api/claims", claimRoutes);
@@ -77,8 +114,21 @@ app.use("/api/cleanup", cleanupRoutes);
 app.use("/api/stats", statsRoutes);
 app.use("/api/profile", profileRoutes);
 app.use("/api/security", securityRoutes);
-
 app.use("/api", (req, res) => res.status(404).json({ message: "Not found" }));
+
+// ---------- Website (the built React app), when client/dist exists ----------
+if (servingWebsite) {
+  // Hashed files in /assets never change -> cache for a year; everything else revalidates
+  app.use(express.static(CLIENT_DIST, {
+    index: false,
+    setHeaders: (res, file) => res.set("Cache-Control", file.includes(`${path.sep}assets${path.sep}`) ? "public, max-age=31536000, immutable" : "no-cache"),
+  }));
+  // Any other page (/dashboard, /admin, /profile ...) is handled by the React router
+  app.get(/^\/(?!api\/|uploads\/).*/, (req, res) => {
+    res.set("Cache-Control", "no-cache");
+    res.sendFile(path.join(CLIENT_DIST, "index.html"));
+  });
+}
 
 // Central error handler: validation, upload and unexpected errors
 app.use((err, req, res, next) => {
@@ -87,16 +137,23 @@ app.use((err, req, res, next) => {
   if (err.type === "entity.parse.failed") return res.status(400).json({ message: "Invalid JSON" });
   if (err.type === "entity.too.large") return res.status(413).json({ message: "Request too large" });
   if (err.name === "MulterError" || err.message === "Images only" || err.message === "Please upload a .csv file")
-    return res.status(400).json({ message: err.message });
+    return res.status(400).json({ message: err.message === "File too large" ? "Photos must be under 5 MB" : err.message });
   console.error(err);
   res.status(500).json({ message: "Server error" }); // never leak internals
 });
 
+// ---------- Start ----------
+const PORT = Number(process.env.PORT) || 5000;
+
 mongoose
-  .connect(process.env.MONGO_URI)
+  .connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 20_000 })
   .then(async () => {
     await seedAdmin();
-    app.listen(process.env.PORT, () => console.log(`Server running on port ${process.env.PORT}`));
+    const server = app.listen(PORT, () => {
+      console.log(`Server running on port ${PORT}`);
+      console.log(`  mode: ${isProd() ? "production" : "development"} · photos: ${storageMode()} · website: ${servingWebsite ? "served from client/dist" : "not built (use the Vite dev server)"}`);
+      if (isProd() && !appUrl()) console.warn("  ! APP_URL is not set — set it to your public https address");
+    });
 
     // Housekeeping: empty items out of the Trash after 30 days; daily backup if BACKUP_DIR is set
     const daily = async () => {
@@ -106,5 +163,15 @@ mongoose
     };
     setTimeout(daily, 10_000);
     setInterval(daily, 24 * 60 * 60 * 1000);
+
+    // Hosting services stop the app with SIGTERM on redeploy: finish requests, close the DB
+    const shutdown = () => server.close(() => mongoose.disconnect().finally(() => process.exit(0)));
+    process.on("SIGTERM", shutdown);
+    process.on("SIGINT", shutdown);
   })
-  .catch((err) => console.error(err));
+  .catch((err) => {
+    console.error("\nCould not connect to MongoDB:", err.message);
+    if (/whitelist|ip/i.test(err.message))
+      console.error("-> In MongoDB Atlas, open Network Access and allow this server's IP address.\n");
+    process.exit(1);
+  });

@@ -8,8 +8,8 @@ import { isoBase64URL } from "@simplewebauthn/server/helpers";
 // Passkeys (WebAuthn): the private key never leaves the admin's device; the server
 // only stores the public key. The browser shows fingerprint / face / Windows Hello.
 
-export const rpID = () => process.env.RP_ID || "localhost";
-export const origins = () => (process.env.CLIENT_ORIGIN || "http://localhost:5173").split(",").map((s) => s.trim()).filter(Boolean);
+import { rpID, origins } from "./config.js";
+export { rpID, origins };
 
 // Challenges travel to the browser inside a short-lived signed token, and each can be used once.
 const usedChallenges = new Map(); // challenge -> expiry ms

@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
+import { passwordProblem } from "../security.js";
+import { isProd } from "../config.js";
 
 const passkeySchema = new mongoose.Schema({
   credentialId: { type: String, required: true }, // base64url
@@ -54,6 +56,12 @@ export async function seedAdmin() {
     console.warn("No admin account exists and ADMIN_USER / ADMIN_PASS are not set in .env");
     return;
   }
+  const problem = passwordProblem(ADMIN_PASS, ADMIN_USER);
+  if (problem && isProd()) {
+    console.error(`Not creating the admin account: ADMIN_PASS is too weak (${problem}). Set a stronger one and restart.`);
+    return;
+  }
+  if (problem) console.warn(`Warning: ADMIN_PASS is weak (${problem}) — change it in Admin → Security after signing in.`);
   await Admin.create({ username: ADMIN_USER, passwordHash: await Admin.hashPassword(ADMIN_PASS), passwordChangedAt: new Date() });
   console.log(`Created admin account "${ADMIN_USER}" from .env`);
 }

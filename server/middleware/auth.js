@@ -3,6 +3,7 @@ import Student from "../models/Student.js";
 import Faculty from "../models/Faculty.js";
 import Session from "../models/Session.js";
 import { describeDevice } from "../security.js";
+import { cookieSecure } from "../config.js";
 
 // ===================================================================
 // Sessions
@@ -23,7 +24,7 @@ const LIMITS = {
 const cookieOptions = (maxAgeMs) => ({
   httpOnly: true,
   sameSite: "strict",
-  secure: process.env.COOKIE_SECURE === "true",
+  secure: cookieSecure(),
   path: "/",
   maxAge: maxAgeMs,
 });
