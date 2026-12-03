@@ -6,10 +6,15 @@ import { API } from "../api";
 export function Logo({ size = 30 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" className="logo-mark">
-      <rect width="32" height="32" rx="9" fill="#f59e0b" />
-      <path d="M11 12.5a5 5 0 0 1 10 0V24a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2z" fill="#fff" />
-      <path d="M13 12.5a3 3 0 0 1 6 0" stroke="#1e3a8a" strokeWidth="1.8" fill="none" strokeLinecap="round" />
-      <rect x="13" y="17" width="6" height="4" rx="1.2" fill="#1e3a8a" />
+      <defs>
+        <linearGradient id="lf-logo" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#dcd3f8" /><stop offset="1" stopColor="#c9e0f4" /></linearGradient>
+        <linearGradient id="lf-gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#fff" stopOpacity=".8" /><stop offset=".5" stopColor="#fff" stopOpacity=".1" /><stop offset=".51" stopColor="#fff" stopOpacity="0" /></linearGradient>
+      </defs>
+      <rect width="32" height="32" rx="9" fill="url(#lf-logo)" />
+      <rect width="32" height="32" rx="9" fill="url(#lf-gloss)" />
+      <path d="M11 12.5a5 5 0 0 1 10 0V24a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2z" fill="#5b4da0" />
+      <path d="M13 12.5a3 3 0 0 1 6 0" stroke="#fff" strokeWidth="1.8" fill="none" strokeLinecap="round" />
+      <rect x="13" y="17" width="6" height="4" rx="1.2" fill="#fff" />
     </svg>
   );
 }
@@ -31,7 +36,7 @@ const initials = (name = "") =>
   name.replace(/^(dr|mr|mrs|ms|prof)\.?\s+/i, "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
 
 // Soft background colour picked from the name, so everyone's initials look different
-const TINTS = ["#dbeafe", "#fde68a", "#bbf7d0", "#fbcfe8", "#ddd6fe", "#fed7aa", "#a5f3fc"];
+const TINTS = ["#e6d5ca", "#fff2cc", "#c8eae3", "#c9e0f4", "#dcd3f8", "#f8c8d0"];
 const tint = (name = "") => TINTS[[...name].reduce((h, c) => h + c.charCodeAt(0), 0) % TINTS.length];
 
 // Profile photo, or initials when there's no photo

@@ -4,14 +4,14 @@ import api, { errMsg } from "../api";
 import { useUI } from "../ui";
 import { categoryIcon } from "./ItemBits";
 
-// Series colours — validated as a set (light surface, colour-blind safe):
-// blue / orange / aqua = categorical slots 1–3 of the reference palette, in fixed order.
+// Series colours: deeper shades of the pastel palette (lavender / blush / mint) so bars
+// stay visible on the light panels; distinct in hue and lightness for colour-blind users.
 const SERIES = [
-  { key: "found", label: "Handed in", color: "#2a78d6" },
-  { key: "returned", label: "Returned to owner", color: "#eb6834" },
-  { key: "disposed", label: "Donated / thrown away", color: "#1baf7a" },
+  { key: "found", label: "Handed in", color: "#7d6fd0" },
+  { key: "returned", label: "Returned to owner", color: "#e0849a" },
+  { key: "disposed", label: "Donated / thrown away", color: "#4fae9a" },
 ];
-const BAR = "#2a78d6"; // single-series bars
+const BAR = "#7d6fd0"; // single-series bars
 
 // Round the axis maximum up to a friendly number
 const niceMax = (v) => {
