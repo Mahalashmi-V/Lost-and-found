@@ -34,6 +34,7 @@ const CLIENT_DIST = path.resolve(__dirname, "../client/dist");
 const servingWebsite = fs.existsSync(path.join(CLIENT_DIST, "index.html"));
 
 const app = express();
+let dbReady = false; // true once MongoDB is connected and the admin account is seeded
 app.disable("x-powered-by");
 // Behind a hosting proxy (Render, Railway, Nginx) client IPs and https come from headers
 if (trustProxy()) app.set("trust proxy", Number(trustProxy()) || trustProxy());
@@ -78,12 +79,18 @@ app.use((req, res, next) => {
   next();
 });
 
+// While the database is unreachable, answer clearly instead of hanging or failing vaguely
+app.use("/api", (req, res, next) => {
+  if (req.path === "/health" || (dbReady && mongoose.connection.readyState === 1)) return next();
+  res.status(503).json({ message: "The database is not reachable right now. Please try again in a moment." });
+});
+
 app.use(cookieParser());
 app.use(express.json({ limit: "200kb" }));
 
 // ---------- Health check (for the hosting service) ----------
 app.get("/api/health", (req, res) => {
-  const db = mongoose.connection.readyState === 1;
+  const db = dbReady && mongoose.connection.readyState === 1;
   res.status(db ? 200 : 503).json({ status: db ? "ok" : "starting", db, storage: storageMode() });
 });
 
@@ -145,33 +152,53 @@ app.use((err, req, res, next) => {
 // ---------- Start ----------
 const PORT = Number(process.env.PORT) || 5000;
 
-mongoose
-  .connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 20_000 })
-  .then(async () => {
-    await seedAdmin();
-    const server = app.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`);
-      console.log(`  mode: ${isProd() ? "production" : "development"} · photos: ${storageMode()} · website: ${servingWebsite ? "served from client/dist" : "not built (use the Vite dev server)"}`);
-      if (isProd() && !appUrl()) console.warn("  ! APP_URL is not set — set it to your public https address");
-    });
+if (!process.env.MONGO_URI) {
+  console.error("\nMONGO_URI is not set — add your MongoDB connection string to server/.env\n");
+  process.exit(1);
+}
 
-    // Housekeeping: empty items out of the Trash after 30 days; daily backup if BACKUP_DIR is set
-    const daily = async () => {
-      await purgeTrash().catch((e) => console.warn("trash purge failed:", e.message));
-      if (process.env.BACKUP_DIR)
-        await backupNow(process.env.BACKUP_DIR).then((f) => console.log("Backup written:", f)).catch((e) => console.warn("backup failed:", e.message));
-    };
-    setTimeout(daily, 10_000);
-    setInterval(daily, 24 * 60 * 60 * 1000);
+// Start answering right away (health checks, a clear "database unreachable" message),
+// and keep trying the database until it accepts us — no restart needed once Atlas allows this IP.
+const server = app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+  console.log(`  mode: ${isProd() ? "production" : "development"} · photos: ${storageMode()} · website: ${servingWebsite ? "served from client/dist" : "not built (use the Vite dev server)"}`);
+  if (isProd() && !appUrl()) console.warn("  ! APP_URL is not set — set it to your public https address");
+});
 
-    // Hosting services stop the app with SIGTERM on redeploy: finish requests, close the DB
-    const shutdown = () => server.close(() => mongoose.disconnect().finally(() => process.exit(0)));
-    process.on("SIGTERM", shutdown);
-    process.on("SIGINT", shutdown);
-  })
-  .catch((err) => {
-    console.error("\nCould not connect to MongoDB:", err.message);
-    if (/whitelist|ip/i.test(err.message))
-      console.error("-> In MongoDB Atlas, open Network Access and allow this server's IP address.\n");
-    process.exit(1);
-  });
+const RETRY_SECONDS = 15;
+let started = false;
+async function connectDb(attempt = 1) {
+  try {
+    await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 20_000 });
+  } catch (err) {
+    console.error(`\nCould not connect to MongoDB (attempt ${attempt}): ${err.message.split("\n")[0]}`);
+    if (/whitelist|ip|ReplicaSetNoPrimary|SSL|TLS/i.test(err.message))
+      console.error("-> In MongoDB Atlas, open Network Access and allow this server's IP address.");
+    else if (/auth/i.test(err.message))
+      console.error("-> Check the database username and password in MONGO_URI.");
+    console.error(`   Trying again in ${RETRY_SECONDS} seconds...`);
+    setTimeout(() => connectDb(attempt + 1), RETRY_SECONDS * 1000);
+    return;
+  }
+  console.log("MongoDB connected");
+  if (started) return;
+  started = true;
+  await seedAdmin();
+  dbReady = true;
+  console.log("Ready: sign-in and registration are available");
+
+  // Housekeeping: empty items out of the Trash after 30 days; daily backup if BACKUP_DIR is set
+  const daily = async () => {
+    await purgeTrash().catch((e) => console.warn("trash purge failed:", e.message));
+    if (process.env.BACKUP_DIR)
+      await backupNow(process.env.BACKUP_DIR).then((f) => console.log("Backup written:", f)).catch((e) => console.warn("backup failed:", e.message));
+  };
+  setTimeout(daily, 10_000);
+  setInterval(daily, 24 * 60 * 60 * 1000);
+}
+connectDb();
+
+// Hosting services stop the app with SIGTERM on redeploy: finish requests, close the DB
+const shutdown = () => server.close(() => mongoose.disconnect().finally(() => process.exit(0)));
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

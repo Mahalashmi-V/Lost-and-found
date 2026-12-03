@@ -39,8 +39,16 @@ api.interceptors.response.use(
   }
 );
 
-// Server error message, or a fallback (silent when the user cancelled a re-confirmation)
-export const errMsg = (err, fallback = "Something went wrong") =>
-  err.cancelledByUser ? "Cancelled — nothing was changed" : err.response?.data?.message || fallback;
+// Server error message, or a fallback (silent when the user cancelled a re-confirmation).
+// When the server can't be reached at all, say so instead of a vague "failed".
+export const errMsg = (err, fallback = "Something went wrong") => {
+  if (err.cancelledByUser) return "Cancelled — nothing was changed";
+  const msg = err.response?.data?.message;
+  if (msg) return msg;
+  const status = err.response?.status;
+  if (!err.response || [502, 503, 504].includes(status) || (status === 500 && typeof err.response.data !== "object"))
+    return "Can't reach the server right now. Please try again in a moment.";
+  return fallback;
+};
 
 export default api;
