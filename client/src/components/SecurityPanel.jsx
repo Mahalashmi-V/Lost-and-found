@@ -160,6 +160,9 @@ export default function SecurityPanel() {
         {/* ---------- Password ---------- */}
         <section className="panel">
           <h3 className="panel-title"><Lock size={18} /> Password</h3>
+          {st.passwordFromEnv ? (
+            <p className="muted">{st.passwordChangedAt ? `Last changed ${fmtDate(st.passwordChangedAt)}. ` : ""}The admin username and password come from <b>ADMIN_USER</b> and <b>ADMIN_PASS</b> in the server settings (Render → Environment). To change the password, change ADMIN_PASS there and redeploy — every admin session is then signed out.</p>
+          ) : (<>
           <p className="muted">{st.passwordChangedAt ? `Last changed ${fmtDate(st.passwordChangedAt)}.` : ""} Use 12+ characters — a short sentence is easy to remember and hard to guess. Changing it signs out every other session.</p>
           <form className="form bare" onSubmit={changePassword}>
             <input type="password" required placeholder="Current password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} />
@@ -168,6 +171,7 @@ export default function SecurityPanel() {
             {pw.next && <PasswordMeter value={pw.next} />}
             <div><button disabled={busy === "pw"}>Change password</button></div>
           </form>
+          </>)}
         </section>
 
         {/* ---------- Sessions ---------- */}

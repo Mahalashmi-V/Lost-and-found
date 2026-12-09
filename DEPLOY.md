@@ -90,7 +90,7 @@ On your own VPS behind Nginx/Caddy, proxy everything to `localhost:PORT` and kee
 | `MONGO_URI` | yes | MongoDB connection string |
 | `JWT_SECRET` | yes | 32+ random characters, signs sessions |
 | `ENCRYPTION_KEY` | yes | 64 hex characters, never change it |
-| `ADMIN_USER`, `ADMIN_PASS` | first start | Creates the admin when the database has none |
+| `ADMIN_USER`, `ADMIN_PASS` | yes | The admin's sign-in. Checked on every start: the database is made to match (other admin accounts are deleted; a changed `ADMIN_PASS` replaces the password and signs the admin out). Keep them set |
 | `PORT` | no | Set by the host automatically (default 5000) |
 | `STORAGE` | no | `gridfs` (production default) or `local` |
 | `CLIENT_ORIGIN` | no | Extra allowed origins (comma-separated); defaults to `APP_URL` |
@@ -104,7 +104,7 @@ On your own VPS behind Nginx/Caddy, proxy everything to `localhost:PORT` and kee
 1. Open the site and sign in as admin with `ADMIN_USER` / `ADMIN_PASS`.
 2. Admin → *Security*: turn on **face sign-in** and/or the authenticator app, and save the recovery codes.
    Face sign-in needs a webcam and an https address (browsers only allow the camera on https or localhost).
-3. Then remove `ADMIN_PASS` from the host's variables (it is only read when no admin exists).
+3. To change the admin password later, change `ADMIN_PASS` on the host and redeploy (the in-app password form is turned off while it is set).
 4. If you later move to a custom domain, update `APP_URL` and redeploy.
 
 ## 6. Backups
@@ -149,5 +149,5 @@ is used on plain http.
 | Face not recognised | Good, even light on the face; remove glasses/mask; re-scan in Admin → Security, or sign in with a recovery code |
 | `Refusing to start` | `JWT_SECRET` or `ENCRYPTION_KEY` missing or too short |
 | Admin not created | `ADMIN_PASS` too weak for production (12+ characters, not containing the username) |
-| Admin login says "Wrong username or password" though `ADMIN_USER` / `ADMIN_PASS` are right | An admin already existed in the database, so those values were ignored. From `server/`, with `.env` pointing at the same database, run `npm run reset-admin` (add `-- --remove-2fa` if the face scan or authenticator is lost) |
+| Admin login says "Wrong username or password" | Check the server log for "Admin sign-in NOT updated" (password too weak). Don't run the app locally with different `ADMIN_USER` / `ADMIN_PASS` against the same database: it would replace the live admin |
 | "Requests from other websites are not allowed" | `APP_URL` doesn't exactly match the address in the browser |

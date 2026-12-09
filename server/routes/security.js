@@ -1,6 +1,6 @@
 import express from "express";
 import QRCode from "qrcode";
-import Admin from "../models/Admin.js";
+import Admin, { adminFromEnv } from "../models/Admin.js";
 import Session from "../models/Session.js";
 import AuditLog from "../models/AuditLog.js";
 import auth, { requireRecentAuth } from "../middleware/auth.js";
@@ -34,6 +34,7 @@ router.get("/status", wrap(async (req, res) => {
     faceLastUsedAt: a.faceLastUsedAt,
     recoveryCodesLeft: a.recoveryCodes.filter((r) => !r.usedAt).length,
     passwordChangedAt: a.passwordChangedAt,
+    passwordFromEnv: adminFromEnv(),
     activeSessions: sessions,
     sudoUntil: req.authSession.sudoUntil && req.authSession.sudoUntil > Date.now() ? req.authSession.sudoUntil : null,
   });
@@ -114,6 +115,8 @@ router.post("/face/disable", requireRecentAuth, wrap(async (req, res) => {
 // ---------- Password ----------
 // Body: { current, next } — signs out every other session
 router.post("/password", wrap(async (req, res) => {
+  if (adminFromEnv())
+    return res.status(409).json({ message: "The admin password is set by ADMIN_PASS in the server settings (Render → Environment). Change it there and redeploy." });
   const a = await me(req);
   if (!(await a.checkPassword(req.body?.current))) return res.status(401).json({ message: "Your current password is wrong" });
   const problem = passwordProblem(req.body?.next, a.username);
