@@ -149,4 +149,5 @@ is used on plain http.
 | Face not recognised | Good, even light on the face; remove glasses/mask; re-scan in Admin → Security, or sign in with a recovery code |
 | `Refusing to start` | `JWT_SECRET` or `ENCRYPTION_KEY` missing or too short |
 | Admin not created | `ADMIN_PASS` too weak for production (12+ characters, not containing the username) |
+| Admin login says "Wrong username or password" though `ADMIN_USER` / `ADMIN_PASS` are right | An admin already existed in the database, so those values were ignored. From `server/`, with `.env` pointing at the same database, run `npm run reset-admin` (add `-- --remove-2fa` if the face scan or authenticator is lost) |
 | "Requests from other websites are not allowed" | `APP_URL` doesn't exactly match the address in the browser |
